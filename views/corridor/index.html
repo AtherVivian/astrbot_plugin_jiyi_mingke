@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>记忆回廊</title>
+    <link rel="stylesheet" href="./style.css" />
+  </head>
+  <body>
+    <div id="app">
+      <!-- 左侧菜单 -->
+      <nav class="side">
+        <ul class="tabs">
+          <li class="tab" data-tab="core">
+            <svg class="ico" viewBox="0 0 24 24" aria-hidden="true">
+              <circle cx="12" cy="12" r="10" fill="#fff" />
+              <circle cx="12" cy="6.2" r="2.4" fill="#111" />
+              <circle cx="17.5" cy="10.2" r="2.4" fill="#111" />
+              <circle cx="15.4" cy="16.6" r="2.4" fill="#111" />
+              <circle cx="8.6" cy="16.6" r="2.4" fill="#111" />
+              <circle cx="6.5" cy="10.2" r="2.4" fill="#111" />
+              <circle cx="12" cy="12" r="1.2" fill="#111" />
+            </svg>
+            <span class="label">核心记忆</span>
+            <span class="arrow" aria-hidden="true"></span>
+          </li>
+          <li class="sub" data-sub="core"></li>
+          <li class="tab" data-tab="corridor">
+            <svg class="ico" viewBox="0 0 24 24" aria-hidden="true">
+              <rect x="4" y="2.5" width="16" height="19" fill="none" stroke="#fff" stroke-width="1.6" />
+              <line x1="7.5" y1="2.5" x2="7.5" y2="21.5" stroke="#fff" stroke-width="1.2" />
+              <line x1="16.5" y1="2.5" x2="16.5" y2="21.5" stroke="#fff" stroke-width="1.2" />
+              <g fill="#fff">
+                <rect x="4.9" y="4.5" width="1.6" height="2" /><rect x="4.9" y="9" width="1.6" height="2" />
+                <rect x="4.9" y="13.5" width="1.6" height="2" /><rect x="4.9" y="18" width="1.6" height="2" />
+                <rect x="17.5" y="4.5" width="1.6" height="2" /><rect x="17.5" y="9" width="1.6" height="2" />
+                <rect x="17.5" y="13.5" width="1.6" height="2" /><rect x="17.5" y="18" width="1.6" height="2" />
+              </g>
+            </svg>
+            <span class="label">记忆回廊</span>
+            <span class="arrow" aria-hidden="true"></span>
+          </li>
+          <li class="sub" data-sub="corridor"></li>
+        </ul>
+        <button class="settings-btn" id="settingsBtn" type="button">
+          <svg class="gear" id="sideGear" viewBox="0 0 100 100" aria-hidden="true"><use href="#gearShape" /></svg>
+          <span>设置</span>
+        </button>
+      </nav>
+
+      <!-- 主区域 -->
+      <main class="stage" id="stage">
+        <!-- 主菜单：记忆片段画布 -->
+        <section class="view corridor" id="corridorView">
+          <div class="board" id="board">
+            <svg class="threads" id="threads"></svg>
+            <div class="frags" id="frags"></div>
+          </div>
+          <p class="empty" id="empty" hidden>这里还没有记忆片段。</p>
+          <p class="hint">拖拽片段整理回廊 · 双击片段进入记忆解析</p>
+        </section>
+
+        <!-- 记忆解析 -->
+        <section class="view detail" id="detailView" hidden>
+          <div class="strip">
+            <div class="holes top"></div>
+            <div class="sheet">
+              <header class="bar">
+                <button class="back" id="backBtn" type="button">返回</button>
+                <h1 id="dTitle">【】</h1>
+                <span></span>
+              </header>
+              <div class="paper" id="paper">
+                <div class="cols">
+                  <div class="left">
+                    <p class="kv">权重：<b id="dWeight"></b></p>
+                    <p class="kv">类别：<b id="dStage"></b></p>
+                    <h3>回忆：</h3>
+                    <p class="when" id="dWhen"></p>
+                    <p class="text" id="dRecollection"></p>
+                    <h3 id="thoughtHead">想法：</h3>
+                    <p class="text" id="dThought"></p>
+                  </div>
+                  <div class="right">
+                    <h3>七魄变化：</h3>
+                    <ul class="emotions" id="dEmotions"></ul>
+                  </div>
+                </div>
+                <div class="develop">
+                  <h3>显影：</h3>
+                  <div class="frame" id="devFrame">
+                    <span class="corner tl"></span><span class="corner tr"></span>
+                    <span class="corner bl"></span><span class="corner br"></span>
+                    <img id="devImg" alt="显影" hidden />
+                    <div class="dev-empty" id="devEmpty">底片还没有冲洗。</div>
+                    <div class="dev-busy" id="devBusy" hidden><span></span>正在显影……</div>
+                  </div>
+                  <p class="impression" id="devText"></p>
+                  <div class="dev-actions">
+                    <button type="button" id="devAi">AI 显影</button>
+                    <label class="upload">上传照片<input type="file" id="devFile" accept="image/png,image/jpeg,image/webp,image/gif" /></label>
+                    <button type="button" id="devClear" class="ghost">清除显影</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <div class="holes bottom"></div>
+          </div>
+        </section>
+
+        <!-- 设置 -->
+        <section class="view settings" id="settingsView" hidden>
+          <svg class="bg-gear" viewBox="0 0 100 100" aria-hidden="true"><use href="#gearShape" /></svg>
+          <h2>设置</h2>
+          <form class="rows" id="settingsForm" autocomplete="off"></form>
+          <p class="saved" id="savedTip">已保存</p>
+        </section>
+      </main>
+    </div>
+
+    <div class="toast" id="toast" hidden></div>
+
+    <svg width="0" height="0" style="position:absolute">
+      <defs>
+        <g id="gearShape" fill="none" stroke="currentColor" stroke-width="4" stroke-linejoin="round">
+          <path d="M43 6h14l2 11a34 34 0 0 1 9 4l9-7 10 10-7 9a34 34 0 0 1 4 9l11 2v14l-11 2a34 34 0 0 1-4 9l7 9-10 10-9-7a34 34 0 0 1-9 4l-2 11H43l-2-11a34 34 0 0 1-9-4l-9 7-10-10 7-9a34 34 0 0 1-4-9L5 57V43l11-2a34 34 0 0 1 4-9l-7-9 10-10 9 7a34 34 0 0 1 9-4z" />
+          <circle cx="50" cy="50" r="15" />
+        </g>
+      </defs>
+    </svg>
+    <script type="module" src="./app.js"></script>
+  </body>
+</html>

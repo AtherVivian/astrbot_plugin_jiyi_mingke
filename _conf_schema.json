@@ -1,0 +1,49 @@
+{
+  "adjudicator_provider": {
+    "type": "string",
+    "description": "单模型模式下用于评定记忆权重的模型",
+    "hint": "留空使用当前默认对话模型。检测到《三魂-七魄》时此项无效，改由 βL 裁定。",
+    "default": "",
+    "_special": "select_provider"
+  },
+  "timezone": {
+    "type": "string",
+    "description": "展示记忆时使用的时区",
+    "default": "Asia/Shanghai"
+  },
+  "new_memory_hours": {
+    "type": "float",
+    "description": "新记忆保存时长（小时，文档规定不超过 24）",
+    "default": 24
+  },
+  "capture_chat": {
+    "type": "bool",
+    "description": "自动把每轮对话记成新记忆",
+    "default": true
+  },
+  "recall_limit": {
+    "type": "int",
+    "description": "每轮对话注入的相关记忆条数",
+    "default": 6
+  },
+  "core_inject_limit": {
+    "type": "int",
+    "description": "每轮对话注入的核心记忆条数",
+    "default": 5
+  },
+  "mention_extend_ratio": {
+    "type": "float",
+    "description": "被重新提及时，倒计时延长的比例",
+    "default": 0.3
+  },
+  "consolidate_interval_minutes": {
+    "type": "int",
+    "description": "记忆整合检查间隔（分钟）",
+    "default": 10
+  },
+  "consolidate_batch": {
+    "type": "int",
+    "description": "每次交给模型裁定的记忆条数",
+    "default": 12
+  }
+}

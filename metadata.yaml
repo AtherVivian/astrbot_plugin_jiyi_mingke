@@ -1,0 +1,18 @@
+name: astrbot_plugin_jiyi_mingke
+author: Ather
+repo: https://github.com/AtherVivian/astrbot_plugin_jiyi_mingke
+version: "1.1.1"
+display_name: 记忆铭刻
+short_desc: 新/后/旧/尘封/忘记 五阶段记忆生命周期与核心记忆，可与《三魂-七魄》联动由 βL 裁定权重。
+desc: |
+  《记忆铭刻》：按时间与重要性流转的分层记忆系统。
+  每条记忆保留不可变的 event_id、UTC 时间戳与 source_model，展示层按阶段渲染为
+  “新 / 后 / 旧 / 尘封”，并支持不会被遗忘的核心记忆。
+  所有写入由单线程整合 Worker 落库；识别到《三魂-七魄》时，权重与阶段变更统一交由 βL 裁定。
+astrbot_version: ">=4.16,<5"
+views:
+  - name: corridor
+    target: plugin_page
+    title: 记忆回廊
+    description: 拖拽浏览记忆片段、双击解析、显影与插件设置
+    icon: views/corridor/icon.svg
