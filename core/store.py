@@ -59,6 +59,32 @@ CREATE TABLE IF NOT EXISTS memories (
 );
 CREATE INDEX IF NOT EXISTS idx_stage ON memories(stage);
 CREATE INDEX IF NOT EXISTS idx_ts ON memories(utc_ts);
+
+-- v1.2 陪伴日记：记录过的人、每天的日记、插件内部状态
+CREATE TABLE IF NOT EXISTS people (
+    person          TEXT PRIMARY KEY,
+    name            TEXT DEFAULT '',
+    umo             TEXT DEFAULT '',
+    call_name       TEXT DEFAULT '',
+    call_locked     INTEGER DEFAULT 0,
+    relation        TEXT DEFAULT '',
+    relation_locked INTEGER DEFAULT 0,
+    trust           INTEGER DEFAULT 30,
+    first_seen      REAL DEFAULT 0,
+    last_seen       REAL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS diaries (
+    person       TEXT NOT NULL,
+    day          TEXT NOT NULL,
+    chat         TEXT DEFAULT '',
+    feeling      TEXT DEFAULT '',
+    tomorrow     TEXT DEFAULT '',
+    trust_before INTEGER DEFAULT 0,
+    trust_after  INTEGER DEFAULT 0,
+    written      REAL DEFAULT 0,
+    PRIMARY KEY (person, day)
+);
+CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
 """
 
 
@@ -72,6 +98,8 @@ EXTRA_COLUMNS = {
     "develop_image": "TEXT DEFAULT ''",
     "pos_x": "REAL",
     "pos_y": "REAL",
+    # v1.2：说话的人（平台:用户ID），陪伴日记按人归类
+    "sender": "TEXT DEFAULT ''",
 }
 
 
@@ -105,6 +133,7 @@ class Memory:
     develop_image: str = ""
     pos_x: float | None = None
     pos_y: float | None = None
+    sender: str = ""
 
     @classmethod
     def from_row(cls, r: sqlite3.Row) -> "Memory":
@@ -123,6 +152,7 @@ class Memory:
             develop_image=r["develop_image"] or "",
             pos_x=r["pos_x"],
             pos_y=r["pos_y"],
+            sender=r["sender"] or "",
         )
 
     def brief(self) -> dict:
@@ -145,16 +175,20 @@ class MemoryStore:
         self._w = sqlite3.connect(path, check_same_thread=False)
         self._w.row_factory = sqlite3.Row
         self._w.execute("PRAGMA journal_mode=WAL")
+        self._migrate()
+        self._r = sqlite3.connect(path, check_same_thread=False)
+        self._r.row_factory = sqlite3.Row
+        self._queue: asyncio.Queue[tuple[Callable[[sqlite3.Connection], Any], asyncio.Future]] = asyncio.Queue()
+        self._worker: asyncio.Task | None = None
+
+    def _migrate(self) -> None:
+        """建表并补上新版本的列（启动时和恢复备份后都会调用）。"""
         self._w.executescript(SCHEMA)
         have = {row[1] for row in self._w.execute("PRAGMA table_info(memories)")}
         for col, decl in EXTRA_COLUMNS.items():
             if col not in have:
                 self._w.execute(f"ALTER TABLE memories ADD COLUMN {col} {decl}")
         self._w.commit()
-        self._r = sqlite3.connect(path, check_same_thread=False)
-        self._r.row_factory = sqlite3.Row
-        self._queue: asyncio.Queue[tuple[Callable[[sqlite3.Connection], Any], asyncio.Future]] = asyncio.Queue()
-        self._worker: asyncio.Task | None = None
 
     # ---------- 单线程整合 Worker ----------
     def start(self) -> None:
@@ -219,14 +253,16 @@ class MemoryStore:
         return await asyncio.to_thread(_c)
 
     # ---------- 写（全部入队） ----------
-    async def add_new(self, detail: str, source_model: str, umo: str = "", tags: list[str] | None = None) -> str:
+    async def add_new(
+        self, detail: str, source_model: str, umo: str = "", tags: list[str] | None = None, sender: str = ""
+    ) -> str:
         event_id = uuid.uuid4().hex
         ts = time.time()
 
         def _ins(c: sqlite3.Connection):
             c.execute(
-                "INSERT INTO memories(event_id, utc_ts, source_model, umo, stage, detail, tags) VALUES (?,?,?,?,?,?,?)",
-                (event_id, ts, source_model, umo, STAGE_NEW, detail, json.dumps(tags or [], ensure_ascii=False)),
+                "INSERT INTO memories(event_id, utc_ts, source_model, umo, stage, detail, tags, sender) VALUES (?,?,?,?,?,?,?,?)",
+                (event_id, ts, source_model, umo, STAGE_NEW, detail, json.dumps(tags or [], ensure_ascii=False), sender),
             )
 
         await self.write(_ins)
@@ -376,3 +412,50 @@ class MemoryStore:
             return False
 
         return await self.write(_a)
+
+    # ---------- 通用读写（陪伴日记等） ----------
+    def _rows(self, sql: str, args: tuple = ()) -> list[dict]:
+        return [dict(r) for r in self._r.execute(sql, args).fetchall()]
+
+    async def rows(self, sql: str, args: tuple = ()) -> list[dict]:
+        return await asyncio.to_thread(self._rows, sql, args)
+
+    async def execute(self, sql: str, args: tuple = ()) -> int:
+        def _e(c: sqlite3.Connection) -> int:
+            return c.execute(sql, args).rowcount
+
+        return await self.write(_e)
+
+    async def get_meta(self, key: str, default: str = "") -> str:
+        rows = await self.rows("SELECT v FROM meta WHERE k = ?", (key,))
+        return rows[0]["v"] if rows else default
+
+    async def set_meta(self, key: str, value: str) -> None:
+        await self.execute("INSERT INTO meta(k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v", (key, value))
+
+    # ---------- 备份 / 恢复 ----------
+    async def backup_to(self, target: Path) -> None:
+        """在写队列里做一致性快照（sqlite 在线备份）。"""
+
+        def _b(c: sqlite3.Connection):
+            dst = sqlite3.connect(target)
+            try:
+                c.backup(dst)
+            finally:
+                dst.close()
+
+        await self.write(_b)
+
+    async def restore_from(self, source: Path) -> None:
+        """用备份文件整体替换当前数据（同样走写队列，读连接随后即可看到新数据）。"""
+
+        def _r(c: sqlite3.Connection):
+            src = sqlite3.connect(source)
+            try:
+                c.commit()
+                src.backup(c)
+            finally:
+                src.close()
+            self._migrate()
+
+        await self.write(_r)

@@ -45,5 +45,22 @@
     "type": "int",
     "description": "每次交给模型裁定的记忆条数",
     "default": 12
+  },
+  "auto_develop": {
+    "type": "bool",
+    "description": "自动显影",
+    "hint": "新记忆整理好之后，自动挑最重要的几条让 AI 显影（会额外调用模型）。",
+    "default": false
+  },
+  "auto_develop_batch": {
+    "type": "int",
+    "description": "每次整合最多自动显影几条",
+    "default": 3
+  },
+  "diary_time": {
+    "type": "string",
+    "description": "什么时候写日记",
+    "hint": "每天这个时间，把当天和每个人的对话写成陪伴日记。格式 HH:MM。",
+    "default": "23:00"
   }
 }

@@ -1,7 +1,7 @@
 name: astrbot_plugin_jiyi_mingke
 author: Ather
 repo: https://github.com/AtherVivian/astrbot_plugin_jiyi_mingke
-version: "1.1.1"
+version: "1.2.0"
 display_name: 记忆铭刻
 short_desc: 新/后/旧/尘封/忘记 五阶段记忆生命周期与核心记忆，可与《三魂-七魄》联动由 βL 裁定权重。
 desc: |
@@ -14,5 +14,5 @@ views:
   - name: corridor
     target: plugin_page
     title: 记忆回廊
-    description: 拖拽浏览记忆片段、双击解析、显影与插件设置
+    description: 记忆片段、陪伴日记、显影、备份与插件设置
     icon: views/corridor/icon.svg

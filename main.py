@@ -18,6 +18,8 @@ from astrbot.api.star import Context, Star
 from astrbot.api.util import get_astrbot_plugin_data_path
 from astrbot.core.star.filter.command import GreedyStr
 
+from .core.context_meter import ContextMeter
+from .core.diary import Companion, person_key
 from .core.render import render, score, tokens
 from .core.webui import CorridorApi, parse_impression
 from .core.store import (
@@ -72,6 +74,12 @@ class JiyiMingke(Star):
         except Exception:  # noqa: BLE001
             self.tz = ZoneInfo("UTC")
         self._loop_task: asyncio.Task | None = None
+        self._diary_task: asyncio.Task | None = None
+        self._develop_tasks: set[asyncio.Task] = set()
+        # 陪伴日记（和记忆存在同一个数据库里，备份时一起带走）
+        self.companion = Companion(self)
+        # 各会话的上下文占用（记忆回廊页面显示，只存在内存里）
+        self.context_meter = ContextMeter(context)
         self._consolidating = asyncio.Lock()
         # “记忆回廊”页面的后端接口
         self.corridor = CorridorApi(self, PLUGIN_NAME, data_dir / "develop")
@@ -81,10 +89,12 @@ class JiyiMingke(Star):
     async def initialize(self) -> None:
         self.store.start()
         self._loop_task = asyncio.create_task(self._background_loop())
+        self._diary_task = asyncio.create_task(self._diary_loop())
 
     async def terminate(self) -> None:
-        if self._loop_task:
-            self._loop_task.cancel()
+        for t in (self._loop_task, self._diary_task, *self._develop_tasks):
+            if t:
+                t.cancel()
         await self.store.stop()
 
     # ================= 联动检测 =================
@@ -96,12 +106,27 @@ class JiyiMingke(Star):
         return None
 
     # ================= 对外 API =================
-    async def submit_draft(self, content: str, source_model: str = "main", umo: str = "", tags: list[str] | None = None) -> str:
+    async def submit_draft(
+        self, content: str, source_model: str = "main", umo: str = "", tags: list[str] | None = None, sender: str = ""
+    ) -> str:
         """上报事件草稿（新记忆）。联动模式下 α / βR 只能调用这个接口，不能改权重和阶段。"""
         content = (content or "").strip()
         if not content:
             return ""
-        return await self.store.add_new(content[:4000], source_model, umo, tags)
+        return await self.store.add_new(content[:4000], source_model, umo, tags, sender)
+
+    async def writer_provider(self, umo: str = "") -> str:
+        """写日记用的模型：联动时是 α（本我），否则是这个会话正在用的对话模型。"""
+        soul = self._soul()
+        if soul and hasattr(soul, "router"):
+            pid = await soul.router.provider_id("alpha")
+            if pid:
+                return pid
+        try:
+            prov = self.context.get_using_provider(umo or None)
+        except Exception:  # noqa: BLE001
+            prov = self.context.get_using_provider()
+        return prov.meta().id if prov else ""
 
     async def add_emotions(self, umo: str, text: str, delta: dict) -> bool:
         """《三魂-七魄》评估完情绪后，把七魄变化记到对应的记忆上（记忆回廊显示用）。"""
@@ -174,9 +199,12 @@ class JiyiMingke(Star):
         query = event.message_str or req.prompt or ""
         core = await self.core_memories(int(self.config.get("core_inject_limit", 5)))
         related = await self.recall(query, int(self.config.get("recall_limit", 6)))
-        if not core and not related:
+        bond = await self.companion.prompt_hint(person_key(event.get_platform_name(), event.get_sender_id()))
+        if not core and not related and not bond:
             return
         parts = ["<memories>"]
+        if bond:
+            parts.append("你和正在说话的人：" + bond)
         if core:
             parts.append("核心记忆（这是你自我的一部分）：\n" + core)
         if related:
@@ -186,6 +214,9 @@ class JiyiMingke(Star):
 
     @filter.on_llm_response()
     async def capture(self, event: AstrMessageEvent, resp: LLMResponse):
+        t = asyncio.create_task(self._record_context(event.unified_msg_origin, resp))
+        self._develop_tasks.add(t)
+        t.add_done_callback(self._develop_tasks.discard)
         if not self.config.get("capture_chat", True):
             return
         user_text = (event.message_str or "").strip()
@@ -194,12 +225,30 @@ class JiyiMingke(Star):
             return
         # 联动模式：主对话模型即 α，只上报草稿
         source = "α" if self._soul() else "main"
+        person = person_key(event.get_platform_name(), event.get_sender_id())
+        await self.companion.touch(person, event.get_sender_name(), event.unified_msg_origin)
         await self.submit_draft(
             f"{event.get_sender_name()}对我说：{user_text}\n我回答：{reply}",
             source_model=source,
             umo=event.unified_msg_origin,
             tags=["聊天"],
+            sender=person,
         )
+
+    @filter.llm_tool(name="update_relationship")
+    async def update_relationship(self, event: AstrMessageEvent, call_name: str = "", relation: str = ""):
+        """当你想改变对正在说话的这个人的称呼，或者你们的关系发生了变化时调用。只填想改的项。
+
+        Args:
+            call_name(string): 以后怎么称呼对方，例如“小林”。不改就留空。
+            relation(string): 你们现在的关系，例如“朋友”“搭档”。不改就留空。
+        """
+        person = person_key(event.get_platform_name(), event.get_sender_id())
+        await self.companion.touch(person, event.get_sender_name(), event.unified_msg_origin)
+        changed = await self.companion.ai_update(person, call_name or None, relation or None)
+        if not changed:
+            return "没有改动（对方可能已经亲自设定了这一项）。"
+        return "已记下：" + "，".join(f"{'称呼' if k == 'call_name' else '关系'}→{v}" for k, v in changed.items())
 
     # ================= 整合 Worker 调度 =================
     async def _background_loop(self) -> None:
@@ -211,6 +260,37 @@ class JiyiMingke(Star):
                 raise
             except Exception as e:  # noqa: BLE001
                 logger.error(f"[记忆铭刻] 整合失败：{e}")
+
+    async def _record_context(self, umo: str, resp) -> None:
+        await asyncio.sleep(3)  # 等 AstrBot 把这一轮对话和 token 用量存进对话记录
+        try:
+            await self.context_meter.record(umo, resp)
+        except Exception as e:  # noqa: BLE001
+            logger.debug(f"[记忆铭刻] 记录上下文占用失败：{e}")
+
+    async def _diary_loop(self) -> None:
+        while True:
+            try:
+                await asyncio.sleep(60)
+                await self.companion.tick()
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:  # noqa: BLE001
+                logger.error(f"[记忆铭刻] 写日记失败：{e}")
+
+    async def _auto_develop(self, event_ids: list[str]) -> None:
+        """自动显影：刚整理好的记忆，挑最重要的几条让 AI 显影。"""
+        rows = []
+        for eid in event_ids:
+            m = await self.store.get(eid)
+            if m and not (m.develop_svg or m.develop_image or m.develop_text) and m.stage in (STAGE_NEW, STAGE_LATER):
+                rows.append(m)
+        rows.sort(key=lambda m: -m.weight)
+        for m in rows[: int(self.config.get("auto_develop_batch", 3))]:
+            result = await self.generate_impression(m)
+            if result:
+                text, svg = result
+                await self.store.update_fields(m.event_id, develop_text=text, develop_svg=svg)
 
     async def consolidate(self) -> dict:
         async with self._consolidating:
@@ -232,6 +312,10 @@ class JiyiMingke(Star):
                 verdicts = await self._adjudicate(items)
                 if verdicts:
                     applied = await self.store.apply_verdicts(verdicts, now)
+                    if applied and self.config.get("auto_develop", False):
+                        t = asyncio.create_task(self._auto_develop([m.event_id for m in due_new]))
+                        self._develop_tasks.add(t)
+                        t.add_done_callback(self._develop_tasks.discard)
             # 3) 阶段流转：后 → 旧 → 尘封 → 忘记
             moved = await self.store.advance_stages(now)
             if applied or any(moved.values()):

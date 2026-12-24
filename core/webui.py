@@ -9,6 +9,13 @@
     POST memory/<id>/develop/clear         清除显影
     GET  settings                          插件设置 + 可选模型列表
     POST settings {key, value}             实时保存单个设置项
+    GET  backup                            下载记忆备份（zip：数据库 + 显影照片）
+    POST backup/restore                    上传记忆备份并恢复（multipart，字段 file）
+    GET  people                            陪伴日记：记录过的人
+    GET  diary?person=                     陪伴日记：某个人的日记
+    POST person {person, field, value}     修改称呼/关系（value 为 null = 交给 AI）
+    POST diary/write {person}              现在就写今天的日记
+    GET  context                           各会话的上下文占用
 """
 
 from __future__ import annotations
@@ -16,14 +23,18 @@ from __future__ import annotations
 import base64
 import json
 import re
+import shutil
+import sqlite3
+import tempfile
 import time
 import uuid
+import zipfile
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from astrbot.api import logger
-from astrbot.api.web import PluginUploadFile, error_response, json_response, request
+from astrbot.api.web import PluginUploadFile, error_response, file_response, json_response, request
 
 from .render import fuzzy_ago, period_of_day
 from .store import STAGE_DUSTY, STAGE_FORGOTTEN, STAGE_LATER, STAGE_NAMES, STAGE_NEW, STAGE_OLD, Memory
@@ -37,6 +48,8 @@ MAX_IMAGE_BYTES = 5 * 1024 * 1024
 
 # 设置页展示顺序与说明（与 _conf_schema.json 对应）
 SETTINGS_ORDER = [
+    ("auto_develop", "自动显影", "bool", "新记忆整理好之后，自动挑最重要的几条让 AI 显影。会额外调用模型。"),
+    ("diary_time", "什么时候写日记?", "time", "每天这个时间，把当天和每个人的对话写成陪伴日记。"),
     ("adjudicator_provider", "记忆权重评定模型", "provider", "留空使用当前默认对话模型。检测到《三魂-七魄》时此项无效，改由 βL 裁定。"),
     ("timezone", "时区", "string", ""),
     ("new_memory_hours", "新记忆保存时长", "float", ""),
@@ -46,6 +59,7 @@ SETTINGS_ORDER = [
     ("consolidate_interval_minutes", "记忆整合检查间隔", "int", ""),
     ("consolidate_batch", "每次交给模型裁定的记忆条数", "int", ""),
 ]
+MAX_BACKUP_BYTES = 200 * 1024 * 1024
 SETTING_LIMITS = {
     "new_memory_hours": (0.1, 24),
     "recall_limit": (0, 50),
@@ -99,6 +113,13 @@ class CorridorApi:
         reg(f"/{n}/memory/<event_id>/develop/clear", self.develop_clear, ["POST"], "记忆回廊：清除显影")
         reg(f"/{n}/settings", self.get_settings, ["GET"], "记忆回廊：读取设置")
         reg(f"/{n}/settings", self.save_setting, ["POST"], "记忆回廊：实时保存设置")
+        reg(f"/{n}/backup", self.backup, ["GET"], "记忆回廊：下载记忆备份")
+        reg(f"/{n}/backup/restore", self.restore, ["POST"], "记忆回廊：上传记忆备份")
+        reg(f"/{n}/people", self.list_people, ["GET"], "陪伴日记：记录过的人")
+        reg(f"/{n}/diary", self.list_diary, ["GET"], "陪伴日记：日记")
+        reg(f"/{n}/person", self.edit_person, ["POST"], "陪伴日记：修改称呼/关系")
+        reg(f"/{n}/diary/write", self.write_diary, ["POST"], "陪伴日记：现在写日记")
+        reg(f"/{n}/context", self.context_usage, ["GET"], "记忆回廊：会话上下文占用")
 
     # ---------- 渲染 ----------
     def _title(self, m: Memory) -> str:
@@ -294,6 +315,13 @@ class CorridorApi:
                 value = int(float(raw))
             elif t == "float":
                 value = float(raw)
+            elif t == "time":
+                from .diary import TIME_RE
+
+                m = TIME_RE.match(str(raw or "").strip())
+                if not m:
+                    return error_response("时间格式是 HH:MM，例如 23:00", status_code=400)
+                value = f"{int(m.group(1)):02d}:{m.group(2)}"
             else:
                 value = str(raw or "").strip()[:200]
         except (TypeError, ValueError):
@@ -313,6 +341,153 @@ class CorridorApi:
         if callable(save):
             save()
         return json_response({"saved": True, "key": key, "value": value})
+
+
+    async def context_usage(self):
+        return json_response({"sessions": self.p.context_meter.snapshot(), "now": time.time()})
+
+    # ---------- 备份 ----------
+    @property
+    def data_dir(self) -> Path:
+        return self.image_dir.parent
+
+    async def _make_backup(self, target: Path) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "memories.db"
+            await self.p.store.backup_to(db)
+            with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as z:
+                z.writestr(
+                    "backup.json",
+                    json.dumps({"plugin": self.name, "format": 1, "created": time.time()}, ensure_ascii=False),
+                )
+                z.write(db, "memories.db")
+                for f in self.image_dir.iterdir():
+                    if f.is_file():
+                        z.write(f, f"develop/{f.name}")
+
+    async def backup(self):
+        out = self.data_dir / "backups"
+        out.mkdir(exist_ok=True)
+        # 只留最近一份下载用的临时文件
+        for old in out.glob("download_*.zip"):
+            old.unlink(missing_ok=True)
+        stamp = datetime.now(self.p.tz).strftime("%Y%m%d-%H%M")
+        path = out / f"download_{stamp}.zip"
+        await self._make_backup(path)
+        return file_response(path, filename=f"memory_backup_{stamp}.zip", content_type="application/zip")
+
+    async def restore(self):
+        files = await request.files()
+        upload = files.get("file")
+        if not isinstance(upload, PluginUploadFile):
+            return error_response("没有收到备份文件", status_code=400)
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            raw = tmp / "upload.zip"
+            await upload.save(raw)
+            if raw.stat().st_size > MAX_BACKUP_BYTES:
+                return error_response("备份文件太大", status_code=400)
+            try:
+                with zipfile.ZipFile(raw) as z:
+                    names = z.namelist()
+                    if "memories.db" not in names:
+                        return error_response("这不是记忆铭刻的备份文件", status_code=400)
+                    z.extract("memories.db", tmp)
+                    images = [n for n in names if n.startswith("develop/") and not n.endswith("/")]
+                    img_dir = tmp / "develop"
+                    img_dir.mkdir()
+                    for n in images:
+                        name = Path(n).name
+                        if re.fullmatch(r"[0-9a-f]{32}_[0-9a-f]{8}\.(png|jpg|webp|gif)", name):
+                            (img_dir / name).write_bytes(z.read(n))
+            except zipfile.BadZipFile:
+                return error_response("备份文件损坏，无法打开", status_code=400)
+            db = tmp / "memories.db"
+            try:
+                con = sqlite3.connect(db)
+                ok = con.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='memories'").fetchone()
+                count = con.execute("SELECT COUNT(*) FROM memories").fetchone()[0] if ok else 0
+                con.close()
+            except sqlite3.DatabaseError:
+                ok = None
+            if not ok:
+                return error_response("备份里没有记忆数据", status_code=400)
+            # 恢复前先把现在的数据自动存一份，以防万一
+            safety = self.data_dir / "backups" / f"before_restore_{datetime.now(self.p.tz):%Y%m%d-%H%M%S}.zip"
+            safety.parent.mkdir(exist_ok=True)
+            await self._make_backup(safety)
+            await self.p.store.restore_from(db)
+            for f in self.image_dir.iterdir():
+                if f.is_file():
+                    f.unlink()
+            for f in img_dir.iterdir():
+                shutil.copy2(f, self.image_dir / f.name)
+        return json_response({"restored": True, "memories": count, "safety": safety.name})
+
+    # ---------- 陪伴日记 ----------
+    async def list_people(self):
+        people = await self.p.companion.people()
+        counts = {
+            r["person"]: r for r in await self.p.store.rows(
+                "SELECT person, COUNT(*) n, MAX(day) last FROM diaries GROUP BY person"
+            )
+        }
+        out = []
+        for r in people:
+            c = counts.get(r["person"], {})
+            out.append(
+                {
+                    "person": r["person"],
+                    "name": r["name"] or r["person"].split(":", 1)[-1],
+                    "platform": r["person"].split(":", 1)[0],
+                    "call_name": r["call_name"],
+                    "call_locked": bool(r["call_locked"]),
+                    "relation": r["relation"],
+                    "relation_locked": bool(r["relation_locked"]),
+                    "trust": r["trust"],
+                    "last_seen": r["last_seen"],
+                    "diary_count": c.get("n", 0),
+                    "last_diary": c.get("last", ""),
+                }
+            )
+        return json_response({"people": out, "diary_time": self.p.config.get("diary_time", "23:00")})
+
+    async def list_diary(self):
+        person = request.query.get("person", "")
+        rows = await self.p.companion.diaries(person)
+        weekdays = "一二三四五六日"
+        for r in rows:
+            try:
+                d = datetime.strptime(r["day"], "%Y-%m-%d")
+                r["date_label"] = f"{d.year}年{d.month}月{d.day}日 星期{weekdays[d.weekday()]}"
+            except ValueError:
+                r["date_label"] = r["day"]
+        return json_response({"entries": rows})
+
+    async def edit_person(self):
+        body = await request.json(default={})
+        person = str(body.get("person", ""))
+        field = body.get("field")
+        value = body.get("value")
+        if value is not None:
+            value = str(value).strip()
+            if not value:
+                value = None
+        if not await self.p.companion.user_update(person, field, value):
+            return error_response("没有找到这个人", status_code=404)
+        return json_response({"person": await self.p.companion.get(person)})
+
+    async def write_diary(self):
+        body = await request.json(default={})
+        person = str(body.get("person", ""))
+        if not await self.p.companion.get(person):
+            return error_response("没有找到这个人", status_code=404)
+        now = datetime.now(self.p.tz)
+        start = now.replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+        done = await self.p.companion.write_all(now.strftime("%Y-%m-%d"), start, time.time(), only=person)
+        if not done:
+            return error_response("今天和这个人还没有可写的对话，或者模型没有给出有效内容", status_code=400)
+        return json_response({"written": done})
 
 
 def parse_impression(text: str) -> tuple[str, str] | None:

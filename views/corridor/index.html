@@ -41,6 +41,16 @@
             <span class="arrow" aria-hidden="true"></span>
           </li>
           <li class="sub" data-sub="corridor"></li>
+          <li class="tab" data-tab="diary">
+            <svg class="ico" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M5 3.5h12.5a1.5 1.5 0 0 1 1.5 1.5v15.5H6.5A1.5 1.5 0 0 1 5 19z" fill="none" stroke="#fff" stroke-width="1.6" />
+              <line x1="8" y1="3.5" x2="8" y2="20.5" stroke="#fff" stroke-width="1.2" />
+              <path d="M11 8.5h5M11 11.5h5M11 14.5h3" stroke="#fff" stroke-width="1.2" stroke-linecap="round" />
+              <path d="M15.5 3.5v5l1.3-1 1.2 1v-5" fill="#fff" />
+            </svg>
+            <span class="label">陪伴日记</span>
+            <span class="arrow" aria-hidden="true"></span>
+          </li>
         </ul>
         <button class="settings-btn" id="settingsBtn" type="button">
           <svg class="gear" id="sideGear" viewBox="0 0 100 100" aria-hidden="true"><use href="#gearShape" /></svg>
@@ -57,6 +67,7 @@
             <div class="frags" id="frags"></div>
           </div>
           <p class="empty" id="empty" hidden>这里还没有记忆片段。</p>
+          <aside class="ctx-card" id="ctxCard" aria-label="上下文占用"></aside>
           <p class="hint">拖拽片段整理回廊 · 双击片段进入记忆解析</p>
         </section>
 
@@ -105,6 +116,27 @@
               </div>
             </div>
             <div class="holes bottom"></div>
+          </div>
+        </section>
+
+        <!-- 陪伴日记 -->
+        <section class="view diary" id="diaryView" hidden>
+          <div class="book">
+            <div class="page people-page">
+              <h2>记录过的人</h2>
+              <ul class="people" id="people"></ul>
+              <p class="page-empty" id="peopleEmpty" hidden>还没有和谁聊过天。</p>
+            </div>
+            <div class="spine" aria-hidden="true"></div>
+            <div class="page entry-page" id="entryPage">
+              <div class="person-head" id="personHead"></div>
+              <article class="entry" id="entry"></article>
+              <footer class="entry-nav">
+                <button type="button" id="prevDay" class="ghost">‹ 前一天</button>
+                <span id="pageNo"></span>
+                <button type="button" id="nextDay" class="ghost">后一天 ›</button>
+              </footer>
+            </div>
           </div>
         </section>
 

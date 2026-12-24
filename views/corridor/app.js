@@ -3,8 +3,8 @@ const bridge = window.AstrBotPluginView;
 const $ = (id) => document.getElementById(id);
 
 const state = {
-  tab: "corridor", // corridor | core
-  mode: "board", // board | detail | settings
+  tab: "corridor", // corridor | core | diary
+  mode: "board", // board | detail | settings | diary
   items: [],
   current: null, // 当前解析的记忆
   busy: false,
@@ -53,6 +53,7 @@ function showView(mode) {
   $("corridorView").hidden = mode !== "board";
   $("detailView").hidden = mode !== "detail";
   $("settingsView").hidden = mode !== "settings";
+  $("diaryView").hidden = mode !== "diary";
   renderSide();
 }
 
@@ -64,6 +65,7 @@ async function loadBoard() {
   });
   state.items = res.items || [];
   renderBoard();
+  loadContext();
 }
 
 function defaultPos(item, index, w, h) {
@@ -366,10 +368,82 @@ function gearZoom() {
   return anim.finished.catch(() => {});
 }
 
+function backupRows(form) {
+  const make = (label, i, control) => {
+    const row = document.createElement("div");
+    row.className = "row";
+    row.style.setProperty("--i", i);
+    const name = document.createElement("span");
+    name.className = "name";
+    name.textContent = label;
+    row.appendChild(name);
+    row.appendChild(control);
+    form.appendChild(row);
+    return row;
+  };
+  const down = document.createElement("button");
+  down.type = "button";
+  down.className = "pill action";
+  down.textContent = "下载记忆备份";
+  down.addEventListener("click", async () => {
+    down.disabled = true;
+    down.textContent = "正在打包……";
+    try {
+      const stamp = new Date().toISOString().slice(0, 16).replace(/[-:T]/g, "");
+      await bridge.download("backup", {}, `memory_backup_${stamp}.zip`);
+    } catch (e) {
+      toast(e.message);
+    } finally {
+      down.disabled = false;
+      down.textContent = "下载记忆备份";
+    }
+  });
+  make("备份", 0, down);
+
+  const up = document.createElement("label");
+  up.className = "pill action";
+  up.innerHTML = '<span>上传记忆备份</span><input type="file" accept=".zip,application/zip" />';
+  const input = up.querySelector("input");
+  let pending = null;
+  input.addEventListener("change", () => {
+    pending = input.files[0] || null;
+    input.value = "";
+    if (!pending) return;
+    up.classList.add("warn");
+    up.firstChild.textContent = "会覆盖现在的记忆，点这里确定";
+    clearTimeout(up._t);
+    up._t = setTimeout(() => {
+      pending = null;
+      up.classList.remove("warn");
+      up.firstChild.textContent = "上传记忆备份";
+    }, 8000);
+  });
+  up.addEventListener("click", async (e) => {
+    if (!pending) return; // 第一次点击：打开文件选择
+    e.preventDefault();
+    clearTimeout(up._t);
+    const file = pending;
+    pending = null;
+    up.classList.remove("warn");
+    up.firstChild.textContent = "正在恢复……";
+    try {
+      const res = await bridge.upload("backup/restore", file);
+      toast(`已恢复 ${res.memories} 条记忆（恢复前的数据另存为 ${res.safety}）`, 5000);
+    } catch (err) {
+      toast(err.message);
+    } finally {
+      up.firstChild.textContent = "上传记忆备份";
+    }
+  });
+  make("上传", 1, up);
+}
+
 function renderSettings() {
   const form = $("settingsForm");
   form.innerHTML = "";
-  settingsCache.items.forEach((it, i) => {
+  backupRows(form);
+  settingsCache.items.forEach((it, j) => {
+    const i = j + 2;
     const row = document.createElement("div");
     row.className = "row";
     row.style.setProperty("--i", i);
@@ -433,7 +507,7 @@ function buildControl(it, row) {
   }
   const input = document.createElement("input");
   input.id = `set_${it.key}`;
-  input.type = it.type === "string" ? "text" : "number";
+  input.type = it.type === "string" ? "text" : it.type === "time" ? "time" : "number";
   if (it.type === "int") input.step = "1";
   if (it.type === "float") input.step = "any";
   input.value = it.value ?? "";
@@ -480,11 +554,249 @@ async function save(it, value, row, onSaved) {
   }
 }
 
+// ---------------- 上下文占用 ----------------
+function fmtTokens(n) {
+  if (n >= 1e6) return (n / 1e6).toFixed(n >= 1e7 ? 0 : 1) + "M";
+  if (n >= 1000) return (n / 1000).toFixed(n >= 1e5 ? 0 : 1) + "k";
+  return String(n);
+}
+function ago(sec) {
+  if (sec < 60) return "刚刚";
+  if (sec < 3600) return `${Math.floor(sec / 60)} 分钟前`;
+  if (sec < 86400) return `${Math.floor(sec / 3600)} 小时前`;
+  return `${Math.floor(sec / 86400)} 天前`;
+}
+function ctxLevel(r) {
+  return r >= 0.85 ? "hot" : r >= 0.6 ? "warm" : "";
+}
+
+async function loadContext() {
+  let res;
+  try {
+    res = await bridge.apiGet("context");
+  } catch {
+    return;
+  }
+  const list = res.sessions || [];
+  const box = $("ctxCard");
+  const pct = (s) => Math.min(1, s.limit ? s.used / s.limit : 0);
+  if (!list.length) {
+    box.innerHTML = '<h4>上下文</h4><p class="ctx-empty">下一次对话结束后显示。</p>';
+    return;
+  }
+  const m = list[0];
+  const r = pct(m);
+  box.innerHTML =
+    `<h4>上下文</h4>
+     <div class="ctx-main" title="${escapeHtml(m.session)}">
+       <div class="nums"><b>${fmtTokens(m.used)}</b> / ${fmtTokens(m.limit)}<span>${Math.round(r * 100)}%</span></div>
+       <div class="cbar ${ctxLevel(r)}"><i style="width:${(r * 100).toFixed(1)}%"></i></div>
+       <div class="who">${escapeHtml(m.session)}</div>
+       <div class="who">${escapeHtml(m.model || "")} · ${ago(Math.max(0, res.now - m.at))}</div>
+     </div>` +
+    list
+      .slice(1, 3)
+      .map((s) => {
+        const k = pct(s);
+        return `<div class="ctx-row" title="${escapeHtml(s.session)}：${s.used} / ${s.limit} tokens">
+          <span class="n">${escapeHtml(s.session)}</span><div class="cbar ${ctxLevel(k)}"><i style="width:${(k * 100).toFixed(1)}%"></i></div><span>${Math.round(k * 100)}%</span></div>`;
+      })
+      .join("");
+}
+setInterval(() => state.mode === "board" && !document.hidden && loadContext(), 15000);
+
+// ---------------- 陪伴日记 ----------------
+const diary = { people: [], person: null, entries: [], page: 0 };
+
+async function openDiary() {
+  showView("diary");
+  const dv = $("diaryView");
+  dv.classList.remove("reveal");
+  void dv.offsetWidth;
+  dv.classList.add("reveal");
+  try {
+    const res = await bridge.apiGet("people");
+    diary.people = res.people || [];
+    diary.diaryTime = res.diary_time;
+  } catch (e) {
+    toast(e.message);
+    diary.people = [];
+  }
+  if (!diary.people.some((p) => p.person === diary.person)) diary.person = diary.people[0]?.person || null;
+  renderPeople();
+  await loadEntries();
+}
+
+function trustWord(t) {
+  if (t >= 85) return "无话不谈";
+  if (t >= 65) return "很信赖";
+  if (t >= 45) return "熟悉";
+  if (t >= 25) return "认识";
+  return "陌生";
+}
+
+function renderPeople() {
+  const ul = $("people");
+  ul.innerHTML = "";
+  $("peopleEmpty").hidden = diary.people.length > 0;
+  diary.people.forEach((p) => {
+    const li = document.createElement("li");
+    li.className = "person" + (p.person === diary.person ? " active" : "");
+    li.innerHTML = `
+      <div class="pname"><b>${escapeHtml(p.name)}</b><span>${escapeHtml(p.platform)}</span></div>
+      <div class="trust"><i style="width:${p.trust}%"></i></div>
+      <div class="pmeta">信赖 ${p.trust} · ${trustWord(p.trust)} · ${p.diary_count} 篇</div>`;
+    li.addEventListener("click", () => {
+      if (diary.person === p.person) return;
+      diary.person = p.person;
+      renderPeople();
+      loadEntries();
+    });
+    ul.appendChild(li);
+  });
+}
+
+async function loadEntries() {
+  diary.entries = [];
+  diary.page = 0;
+  if (diary.person) {
+    try {
+      const res = await bridge.apiGet("diary", { person: diary.person });
+      diary.entries = res.entries || [];
+    } catch (e) {
+      toast(e.message);
+    }
+  }
+  renderPersonHead();
+  renderEntry();
+}
+
+function fieldEditor(p, field, label) {
+  const wrap = document.createElement("div");
+  wrap.className = "field";
+  const locked = p[field === "call_name" ? "call_locked" : "relation_locked"];
+  wrap.innerHTML = `<span class="k">${label}</span>`;
+  const input = document.createElement("input");
+  input.value = p[field] || "";
+  input.placeholder = "还没定";
+  input.maxLength = field === "call_name" ? 30 : 60;
+  const who = document.createElement("span");
+  who.className = "who" + (locked ? " mine" : "");
+  who.textContent = locked ? "你定的" : "AI 定的";
+  const reset = document.createElement("button");
+  reset.type = "button";
+  reset.className = "link";
+  reset.textContent = "交给 AI";
+  reset.hidden = !locked;
+  const send = async (value) => {
+    try {
+      const res = await bridge.apiPost("person", { person: p.person, field, value });
+      Object.assign(p, {
+        call_name: res.person.call_name,
+        relation: res.person.relation,
+        call_locked: !!res.person.call_locked,
+        relation_locked: !!res.person.relation_locked,
+      });
+      renderPersonHead();
+    } catch (e) {
+      toast(e.message);
+    }
+  };
+  input.addEventListener("change", () => {
+    const v = input.value.trim();
+    if (v === (p[field] || "")) return;
+    send(v || null);
+  });
+  input.addEventListener("keydown", (e) => e.key === "Enter" && input.blur());
+  reset.addEventListener("click", () => send(null));
+  wrap.append(input, who, reset);
+  return wrap;
+}
+
+function renderPersonHead() {
+  const head = $("personHead");
+  head.innerHTML = "";
+  const p = diary.people.find((x) => x.person === diary.person);
+  if (!p) return;
+  const top = document.createElement("div");
+  top.className = "ph-top";
+  top.innerHTML = `<h2>${escapeHtml(p.name)}</h2><span class="ph-trust">信赖值 <b>${p.trust}</b> / 100</span>`;
+  const write = document.createElement("button");
+  write.type = "button";
+  write.className = "ghost small";
+  write.textContent = "现在写今天的";
+  write.title = `平时会在每天 ${diary.diaryTime || "23:00"} 自动写`;
+  write.addEventListener("click", async () => {
+    write.disabled = true;
+    write.textContent = "正在写……";
+    try {
+      await bridge.apiPost("diary/write", { person: p.person });
+      const keep = p.person;
+      await openDiary();
+      diary.person = keep;
+    } catch (e) {
+      toast(e.message);
+      write.disabled = false;
+      write.textContent = "现在写今天的";
+    }
+  });
+  top.appendChild(write);
+  head.appendChild(top);
+  const fields = document.createElement("div");
+  fields.className = "fields";
+  fields.append(fieldEditor(p, "call_name", "我怎么称呼它"), fieldEditor(p, "relation", "它和我的关系"));
+  head.appendChild(fields);
+}
+
+function renderEntry() {
+  const el = $("entry");
+  const e = diary.entries[diary.page];
+  $("prevDay").disabled = diary.page >= diary.entries.length - 1;
+  $("nextDay").disabled = diary.page <= 0;
+  $("pageNo").textContent = diary.entries.length ? `${diary.entries.length - diary.page} / ${diary.entries.length}` : "";
+  if (!diary.person) {
+    el.innerHTML = '<p class="page-empty">选择左边的一个人，翻开和 TA 的日记。</p>';
+    return;
+  }
+  if (!e) {
+    el.innerHTML = `<p class="page-empty">还没有日记。每天 ${escapeHtml(diary.diaryTime || "23:00")} 会把当天的对话写成一篇。</p>`;
+    return;
+  }
+  const d = e.trust_after - e.trust_before;
+  const delta = d ? `<span class="${d > 0 ? "up" : "down"}">${d > 0 ? "+" : ""}${d}</span>` : "<span>±0</span>";
+  el.innerHTML = `
+    <h3 class="date">${escapeHtml(e.date_label)}</h3>
+    <section><h4>今天聊了什么</h4><p>${escapeHtml(e.chat)}</p></section>
+    <section><h4>我的感想</h4><p>${escapeHtml(e.feeling)}</p></section>
+    <section><h4>明天想干什么</h4><p>${escapeHtml(e.tomorrow)}</p></section>
+    <p class="trust-line">信赖值 ${e.trust_before} → ${e.trust_after} ${delta}</p>`;
+  el.classList.remove("turn");
+  void el.offsetWidth;
+  el.classList.add("turn");
+}
+
+$("prevDay").addEventListener("click", () => {
+  if (diary.page < diary.entries.length - 1) {
+    diary.page++;
+    renderEntry();
+  }
+});
+$("nextDay").addEventListener("click", () => {
+  if (diary.page > 0) {
+    diary.page--;
+    renderEntry();
+  }
+});
+
 // ---------------- 事件 ----------------
 function selectTab(tab) {
   if (state.busy) return;
   state.tab = tab;
   state.current = null;
+  if (tab === "diary") {
+    openDiary();
+    return;
+  }
   showView("board");
   loadBoard().catch(() => {});
 }
